@@ -43,3 +43,26 @@ export const polygonSchema = z
   });
 
 export type PolygonSchema = z.infer<typeof polygonSchema>;
+
+const dateRangeSchema = z
+  .object({
+    start: z.iso.date(),
+    end: z.iso.date(),
+  })
+  .refine((range) => range.start <= range.end, {
+    message: "Date range start must be on or before its end",
+    path: ["end"],
+  });
+
+export const changeDetectionSchema = z
+  .object({
+    polygon: polygonSchema.shape.polygon,
+    date_from: dateRangeSchema,
+    date_to: dateRangeSchema,
+  })
+  .refine((data) => data.date_from.start < data.date_to.end, {
+    message: "date_from must be earlier than date_to",
+    path: ["date_to"],
+  });
+
+export type ChangeDetectionSchema = z.infer<typeof changeDetectionSchema>;
