@@ -5,8 +5,8 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineConfig(({ mode }) => {
   // Addresses are read from frontend/.env (defaults are used if not set)
   const env = loadEnv(mode, process.cwd(), '')
-  const TS_SERVER = env.VITE_API_TARGET || 'http://127.0.0.1:8010' // TypeScript server
-  const PY_SERVER = env.VITE_PY_TARGET || 'http://127.0.0.1:8000'  // Python server
+  const TS_SERVER = env.VITE_API_TARGET || 'http://localhost:8010' // TypeScript server
+  const PY_SERVER = env.VITE_PY_TARGET || 'http://localhost:8000'  // Python server
 
   return {
     plugins: [react(), tailwindcss()],
