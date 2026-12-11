@@ -1,8 +1,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// API mode — frontend/.env e ek line diye change kora jay:
-//   VITE_API_MODE=python  → Python server er sathe direct (default, TS server lagbe na)
-//   VITE_API_MODE=ts      → TypeScript server er through (Redis + TS + Python lagbe)
-// .env change korle `npm run dev` restart korte hobe.
+// API mode — set with one line in frontend/.env:
+//   VITE_API_MODE=python  → talk to the Python server directly (default, no TS server needed)
+//   VITE_API_MODE=ts      → go through the TypeScript server (needs Redis + TS + Python)
+// Restart `npm run dev` after changing .env.
 // ─────────────────────────────────────────────────────────────────────────────
 const USE_TS = (import.meta.env.VITE_API_MODE || 'python').toLowerCase() === 'ts'
 
@@ -22,7 +22,7 @@ const polygonBody = (coordinates) => ({
   coordinates: [closedRing(coordinates)],
 })
 
-// fetch + timeout + readable errors (spinner kokhono infinite atke thakbe na)
+// fetch + timeout + readable errors (so a spinner can never hang forever)
 async function request(url, options = {}, timeoutMs = 120000) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -66,11 +66,11 @@ function postJson(url, body, timeoutMs) {
   )
 }
 
-// TS server Python er response ke abar wrap kore:
+// The TS server wraps the Python response once more:
 //   TS:     { statusCode, data: <PYTHON>, message, success }
 //   PYTHON: { message, success, data: <payload> }
-// Component gulo `res.data` = payload dhore kaj kore, tai TS mode e Python er
-// response ta-i return kori (python mode e kichu korar dorkar nei).
+// Components read `res.data` as the payload, so in TS mode we return the Python
+// response itself (nothing to do in python mode).
 function unwrap(json) {
   if (!USE_TS) return json
   const inner = json?.data
@@ -83,35 +83,65 @@ export async function getSoilByPoint(lat, lon) {
   const url = USE_TS
     ? `${TS_BASE}/soil/point?lat=${lat}&lon=${lon}`
     : `${PY_BASE}/soil/?lat=${lat}&lon=${lon}`
-  return unwrap(await request(url, {}, 120000))
+  return unwrap(await request(url, {}, 300000))
 }
 
 export async function getSoilByPolygon(coordinates) {
   const url = `${USE_TS ? TS_BASE : PY_BASE}/soil/polygon`
-  return unwrap(await postJson(url, { polygon: polygonBody(coordinates) }, 180000))
+  return unwrap(await postJson(url, { polygon: polygonBody(coordinates) }, 600000))
 }
 
 // ── Farmland ─────────────────────────────────────────────────────────────────
-// Ekhon kothao call kora hoy na (Python e `/farmland/analyse` route nei).
-// Land cover er jonno niche analyzeLandCover() use hoy.
+// Not called anywhere right now (the Python backend has no `/farmland/analyse` route).
+// Land cover uses analyzeLandCover() below.
 export async function analyseFarmland(coordinates) {
   const url = `${USE_TS ? TS_BASE : PY_BASE}/farmland/analyse`
   return unwrap(await postJson(url, { polygon: polygonBody(coordinates) }, 180000))
 }
 
-// ── Dynamic World land cover (dui mode e-i direct Python — TS e route nei) ───
+// ── Dynamic World land cover (direct Python in both modes — no TS route) ─────
+// The backend route name differs between versions of the project, so we try the
+// known paths in order and remember the one that works. Only a "route does not
+// exist" 404 moves on to the next path; every other error is reported as is.
+const LANDCOVER_PATHS = {
+  analyze: ['/analyze', '/analyse', '/farmland/analyze', '/farmland/analyse', '/land-cover/analyze'],
+  change:  ['/change', '/farmland/change', '/land-cover/change'],
+}
+const resolvedPath = {}
+
+async function postLandCover(kind, body, timeoutMs) {
+  const known = LANDCOVER_PATHS[kind]
+  // try the path that worked last time first, then the rest
+  const candidates = resolvedPath[kind]
+    ? [resolvedPath[kind], ...known.filter((p) => p !== resolvedPath[kind])]
+    : known
+  for (const path of candidates) {
+    try {
+      const json = await postJson(`${PY_BASE}${path}`, body, timeoutMs)
+      resolvedPath[kind] = path
+      return json
+    } catch (err) {
+      if (err?.message === 'HTTP 404 - Not Found') continue // route not found, try next
+      throw err
+    }
+  }
+  delete resolvedPath[kind]
+  throw new Error(
+    `The land cover "${kind}" endpoint was not found on the backend (tried ${candidates.join(', ')}).`,
+  )
+}
 
 export function analyzeLandCover(coordinates, daysBack = 60) {
-  return postJson(
-    `${PY_BASE}/analyze`,
+  return postLandCover(
+    'analyze',
     { polygon: polygonBody(coordinates), days_back: daysBack },
     300000,
   )
 }
 
 export function detectChanges(coordinates, dateFrom, dateTo) {
-  return postJson(
-    `${PY_BASE}/change`,
+  return postLandCover(
+    'change',
     { polygon: polygonBody(coordinates), date_from: dateFrom, date_to: dateTo },
     300000,
   )
@@ -135,7 +165,7 @@ export async function getWeather(lat, lon) {
 
 export async function getCropRecommendation(ph, nitrogen, lat, lon) {
   const weather = await getWeather(lat, lon)
-  // nitrogen g/kg e ashe, model kg/ha (0-140) chay → ~20x conversion
+  // nitrogen comes in g/kg, the model expects kg/ha (0-140) → rough 20x conversion
   const N_converted = Math.min(nitrogen * 20, 140)
   const url = USE_TS
     ? `${TS_BASE}/crops-recomendations`

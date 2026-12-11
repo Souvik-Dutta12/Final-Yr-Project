@@ -10,6 +10,26 @@ import {
   getCropRecommendation,
 } from "../services/api";
 
+// Turns a raw request error into a short, readable English message (HTML-safe).
+function friendlyError(err) {
+  const raw = String(err?.message || err || "Unknown error");
+  let msg = raw;
+  if (/timed out/i.test(raw))
+    msg = "The soil service did not respond in time. Please try again in a few minutes.";
+  else if (
+    /failed to fetch|networkerror|ECONNREFUSED/i.test(raw) ||
+    /HTTP 50[234] - (Bad Gateway|Service Unavailable|Gateway Timeout)\s*$/i.test(raw)
+  )
+    msg = "The backend server is not responding. Please make sure the Python server is running, then try again.";
+  else if (/HTTP 429/i.test(raw))
+    msg = "Too many requests. Please wait a moment and try again.";
+  return msg.replace(/[<>&]/g, (ch) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[ch]);
+}
+
+const SPINNER_HTML =
+  '<style>@keyframes sgspin{to{transform:rotate(360deg)}}</style>' +
+  '<span style="display:inline-block;width:12px;height:12px;margin-right:6px;vertical-align:-2px;border:2px solid #cbd5e1;border-top-color:#2563eb;border-radius:50%;animation:sgspin .8s linear infinite"></span>';
+
 let polyCount = 0;
 
 function formatArea(m) {
@@ -684,34 +704,35 @@ export default function MapSection({
           `<div style="min-width:200px"><b>📍 Loading…</b><br/><small>${lat.toFixed(5)}, ${lng.toFixed(5)}</small></div>`,
         )
         .openPopup();
-      // Soil type: age /soil/point try kore, fail korle choto polygon diye fallback
+      // Soil type (Python: /soil/?lat&lon, TS: /api/v1/soil/point).
+      // No polygon fallback: it would only add more load when the backend is slow.
       const getSoilTypeAt = async () => {
-        try {
-          const r = await getSoilByPoint(lat, lng);
-          const t = r?.data?.soil_type;
-          if (t) return { type: t, approx: false };
-          throw new Error("soil_type missing in /soil/point response");
-        } catch (pointErr) {
-          console.warn("soil/point failed, trying polygon fallback:", pointErr);
-          const d = 0.005; // ~550 m box
-          const box = [
-            [lat - d, lng - d],
-            [lat - d, lng + d],
-            [lat + d, lng + d],
-            [lat + d, lng - d],
-          ];
-          const r = await getSoilByPolygon(box);
-          const t = r?.data?.distribution?.[0]?.soil_class;
-          if (!t) throw pointErr;
-          return { type: t, approx: true };
-        }
+        const r = await getSoilByPoint(lat, lng);
+        const t = r?.data?.soil_type;
+        if (!t) throw new Error("The server response did not include a soil type.");
+        return { type: t };
       };
+
+      // If soil data takes longer than 8s, tell the user to wait.
+      const slowTimer = setTimeout(() => {
+        marker.setPopupContent(
+          `<div style="min-width:240px;font-family:system-ui,sans-serif">
+            <div style="font-weight:700">${SPINNER_HTML}Fetching soil data…</div>
+            <small style="color:#64748b">${lat.toFixed(5)}, ${lng.toFixed(5)}</small>
+            <div style="margin-top:6px;font-size:11px;color:#64748b">
+              The soil data service is responding slowly. This can take a few minutes, please wait.
+            </div>
+          </div>`,
+        );
+      }, 8000);
+
       const [geoRes, soilRes] = await Promise.allSettled([
         fetch(
           `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json&accept-language=en`,
         ).then((r) => r.json()),
         getSoilTypeAt(),
       ]);
+      clearTimeout(slowTimer);
       if (!clickMarkerRef.current) return;
       const addr =
         geoRes.status === "fulfilled" ? geoRes.value.address || {} : {};
@@ -726,17 +747,10 @@ export default function MapSection({
       const dist = addr.county || addr.state_district || "";
       const state = addr.state || "";
       const soil = soilRes.status === "fulfilled" ? soilRes.value?.type : null;
-      const soilApprox =
-        soilRes.status === "fulfilled" ? soilRes.value?.approx : false;
       if (soilRes.status === "rejected")
         console.error("Soil lookup failed:", soilRes.reason);
       const soilErr =
-        soilRes.status === "rejected"
-          ? String(soilRes.reason?.message || soilRes.reason).replace(
-              /[<>&]/g,
-              (ch) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[ch],
-            )
-          : "";
+        soilRes.status === "rejected" ? friendlyError(soilRes.reason) : "";
       marker.setPopupContent(`
         <div style="min-width:210px;font-family:system-ui,sans-serif">
           <div style="font-size:14px;font-weight:700;color:#0f172a">${place}</div>
@@ -745,7 +759,6 @@ export default function MapSection({
           <div style="background:#f0fdf4;border-radius:8px;padding:8px 10px">
             <div style="font-size:10px;color:#64748b;font-weight:600;text-transform:uppercase;letter-spacing:.5px">Soil Type</div>
             <div style="font-size:13px;font-weight:700;color:#15803d">${soil || "Unavailable"}</div>
-            ${soilApprox ? '<div style="font-size:10px;color:#64748b;margin-top:2px">(~500 m area er majority soil)</div>' : ""}
             ${soilErr ? `<div style="font-size:10px;color:#dc2626;margin-top:3px;word-break:break-word">${soilErr}</div>` : ""}
           </div>
           <div style="margin-top:6px;font-size:10px;font-family:monospace;color:#9ca3af">${lat.toFixed(5)}, ${lng.toFixed(5)}</div>
@@ -797,25 +810,35 @@ export default function MapSection({
 
       setAnalysing(true);
 
-      // Soil data TS server theke ashe. Land use / land cover ekhon sidebar er
-      // "Analyse Land Cover" button theke hoy (/farmland/analyse ar kaj kore na).
+      // Land use / land cover is loaded from the sidebar "Analyse Land Cover"
+      // button, so only soil data is requested here.
+      // If soil data takes longer than 15s, tell the user to wait.
+      const slowTimer = setTimeout(() => {
+        layer.setPopupContent(`
+          <div style="min-width:240px;font-family:system-ui,sans-serif">
+            <b>${name}</b> · ${formatArea(area)}
+            <div style="margin-top:8px;font-size:12px;color:#b45309;font-weight:600">${SPINNER_HTML}Fetching soil data…</div>
+            <div style="margin-top:4px;font-size:11px;color:#64748b">
+              The soil data service is responding slowly. This can take a few minutes.
+              Please wait and avoid drawing another polygon until this one finishes.
+            </div>
+          </div>`);
+      }, 15000);
       const [soilRes] = await Promise.allSettled([getSoilByPolygon(coords)]);
+      clearTimeout(slowTimer);
       const farmRes = { status: "fulfilled", value: null };
 
       setAnalysing(false);
 
       if (soilRes.status === "rejected") {
         console.error("Soil polygon failed:", soilRes.reason);
-        const msg = String(soilRes.reason?.message || soilRes.reason).replace(
-          /[<>&]/g,
-          (ch) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[ch],
-        );
+        const msg = friendlyError(soilRes.reason);
         layer.setPopupContent(`
           <div style="min-width:240px;font-family:system-ui,sans-serif">
             <b>${name}</b> · ${formatArea(area)}
             <div style="margin-top:8px;font-size:12px;color:#dc2626;font-weight:600">Analysis failed</div>
             <div style="margin-top:4px;font-size:11px;color:#64748b;word-break:break-word">${msg}</div>
-            <div style="margin-top:6px;font-size:11px;color:#94a3b8">Polygon delete kore abar draw koro.</div>
+            <div style="margin-top:6px;font-size:11px;color:#94a3b8">Please delete this polygon and draw it again.</div>
           </div>`);
         layer.openPopup();
         if (onPolygonCreatedRef.current)
