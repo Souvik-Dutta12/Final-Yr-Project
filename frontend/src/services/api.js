@@ -1,13 +1,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// API mode — frontend/.env e ek line diye change kora jay:
-//   VITE_API_MODE=python  → Python server er sathe direct (default, TS server lagbe na)
-//   VITE_API_MODE=ts      → TypeScript server er through (Redis + TS + Python lagbe)
-// .env change korle `npm run dev` restart korte hobe.
+// All application API requests go through the TypeScript server.
 // ─────────────────────────────────────────────────────────────────────────────
-const USE_TS = (import.meta.env.VITE_API_MODE || 'python').toLowerCase() === 'ts'
-
-const TS_BASE = import.meta.env.VITE_API_URL || '/api/v1' // TS server (vite proxy: /api)
-const PY_BASE = import.meta.env.VITE_PY_URL || ''         // Python server (vite proxy)
+const TS_BASE = '/api/v1'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -22,7 +16,7 @@ const polygonBody = (coordinates) => ({
   coordinates: [closedRing(coordinates)],
 })
 
-// fetch + timeout + readable errors (spinner kokhono infinite atke thakbe na)
+// fetch + timeout + readable errors (so a spinner can never hang forever)
 async function request(url, options = {}, timeoutMs = 120000) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -66,13 +60,9 @@ function postJson(url, body, timeoutMs) {
   )
 }
 
-// TS server Python er response ke abar wrap kore:
-//   TS:     { statusCode, data: <PYTHON>, message, success }
-//   PYTHON: { message, success, data: <payload> }
-// Component gulo `res.data` = payload dhore kaj kore, tai TS mode e Python er
-// response ta-i return kori (python mode e kichu korar dorkar nei).
+// Preserve the downstream service envelope when it has one; otherwise keep the
+// TypeScript server response envelope for consumers that read `response.data`.
 function unwrap(json) {
-  if (!USE_TS) return json
   const inner = json?.data
   return inner && typeof inner === 'object' && 'data' in inner ? inner : json
 }
@@ -80,54 +70,47 @@ function unwrap(json) {
 // ── Soil ─────────────────────────────────────────────────────────────────────
 
 export async function getSoilByPoint(lat, lon) {
-  const url = USE_TS
-    ? `${TS_BASE}/soil/point?lat=${lat}&lon=${lon}`
-    : `${PY_BASE}/soil/?lat=${lat}&lon=${lon}`
-  return unwrap(await request(url, {}, 120000))
+  const url = `${TS_BASE}/soil/point?lat=${lat}&lon=${lon}`
+  return unwrap(await request(url, {}, 300000))
 }
 
 export async function getSoilByPolygon(coordinates) {
-  const url = `${USE_TS ? TS_BASE : PY_BASE}/soil/polygon`
-  return unwrap(await postJson(url, { polygon: polygonBody(coordinates) }, 180000))
+  const url = `${TS_BASE}/soil/polygon`
+  return unwrap(await postJson(url, { polygon: polygonBody(coordinates) }, 600000))
 }
 
 // ── Farmland ─────────────────────────────────────────────────────────────────
-// Ekhon kothao call kora hoy na (Python e `/farmland/analyse` route nei).
-// Land cover er jonno niche analyzeLandCover() use hoy.
 export async function analyseFarmland(coordinates) {
-  const url = `${USE_TS ? TS_BASE : PY_BASE}/farmland/analyse`
+  const url = `${TS_BASE}/farmland/analyse`
   return unwrap(await postJson(url, { polygon: polygonBody(coordinates) }, 180000))
 }
 
-// ── Dynamic World land cover (dui mode e-i direct Python — TS e route nei) ───
-
-export function analyzeLandCover(coordinates, daysBack = 60) {
-  return postJson(
-    `${PY_BASE}/analyze`,
+export async function analyzeLandCover(coordinates, daysBack = 60) {
+  return unwrap(await postJson(
+    `${TS_BASE}/farmland/analyse`,
     { polygon: polygonBody(coordinates), days_back: daysBack },
     300000,
-  )
+  ))
 }
 
-export function detectChanges(coordinates, dateFrom, dateTo) {
-  return postJson(
-    `${PY_BASE}/change`,
+export async function detectChanges(coordinates, dateFrom, dateTo) {
+  return unwrap(await postJson(
+    `${TS_BASE}/farmland/change`,
     { polygon: polygonBody(coordinates), date_from: dateFrom, date_to: dateTo },
     300000,
-  )
+  ))
 }
 
 // ── Weather (Open-Meteo, no API key) ─────────────────────────────────────────
 
 export async function getWeather(lat, lon) {
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m&daily=precipitation_sum&timezone=auto&forecast_days=7`
-  const data = await request(url, {}, 20000)
+  const url = `${TS_BASE}/weather?lat=${lat}&lon=${lon}`
+  const response = await request(url, {}, 20000)
+  const data = response?.data ?? response
   return {
-    temperature: data.current?.temperature_2m ?? null,
-    humidity:    data.current?.relative_humidity_2m ?? null,
-    rainfall:    data.daily?.precipitation_sum
-      ? data.daily.precipitation_sum.reduce((a, b) => a + (b || 0), 0)
-      : null,
+    temperature: data?.temperature ?? null,
+    humidity:    data?.humidity ?? null,
+    rainfall:    data?.rainfall ?? null,
   }
 }
 
@@ -135,11 +118,9 @@ export async function getWeather(lat, lon) {
 
 export async function getCropRecommendation(ph, nitrogen, lat, lon) {
   const weather = await getWeather(lat, lon)
-  // nitrogen g/kg e ashe, model kg/ha (0-140) chay → ~20x conversion
+  // nitrogen comes in g/kg, the model expects kg/ha (0-140) → rough 20x conversion
   const N_converted = Math.min(nitrogen * 20, 140)
-  const url = USE_TS
-    ? `${TS_BASE}/crops-recomendations`
-    : `${PY_BASE}/crops-reccomendation/crop-insights`
+  const url = `${TS_BASE}/crops-recomendations`
   const json = await postJson(
     url,
     {

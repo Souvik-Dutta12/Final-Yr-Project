@@ -44,11 +44,11 @@ function createQueueAndWorker(name: string) {
   );
 
   w.on("completed", (job) => {
-    console.log(`Job ${job.id} completed on queue ${name}`);
+    console.log(`[queue:${name}] Job ${job.id} completed successfully`);
   });
 
-  w.on("failed", (job, err) => {
-    console.error(`Job ${job?.id} failed on queue ${name}:`, err?.message || err);
+  w.on("failed", (job) => {
+    console.error(`[queue:${name}] Job ${job?.id} failed`);
   });
 
   workers.set(name, w);
@@ -62,8 +62,8 @@ function createQueueEvents(name: string) {
     connection: bullRedisConnection,
   });
 
-  events.on("error", (error) => {
-    console.error(`QueueEvents error for queue ${name}:`, error?.message || error);
+  events.on("error", () => {
+    console.error(`[queue:${name}] Queue event connection failed`);
   });
 
   queueEvents.set(name, events);
