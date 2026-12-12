@@ -44,7 +44,7 @@ if os.getenv("GOOGLE_CREDENTIALS"):
     )
 else:
     # Local PC
-    ee.Initialize(project="my-vegetation-project")
+    ee.Initialize(project="satellite-analysis-497615")
  
 def _to_ee_geom(polygon: dict) -> ee.Geometry:
     return ee.Geometry.Polygon(polygon["coordinates"])
