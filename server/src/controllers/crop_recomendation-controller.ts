@@ -15,8 +15,8 @@ type CropRequestPolygon = Request<{}, {}, CropInsightsPolygonSchema>;
 const cropInsights = asyncHandler(
   async (req: CropRequest, res: Response): Promise<Object> => {
     const { features } = req.body;
-    console.log(`[crop] cropInsights request received features=${JSON.stringify(features).slice(0,200)}`);
     if (!features) {
+      console.error("[crop] Crop insights feature validation failed");
       throw new ApiError(400, "Features are required!");
     }
 
@@ -25,7 +25,7 @@ const cropInsights = asyncHandler(
 
     const cached = await get(cacheKey);
     if (cached) {
-      console.log(`[crop] cache hit for ${cacheKey}`);
+      console.log("[crop] Crop insights lookup returned from cache");
       return res.status(200).json(new ApiResponse(200, cached, "Crop insights (cached)"));
     }
 
@@ -34,24 +34,31 @@ const cropInsights = asyncHandler(
       const queueName = queueNameFromEndpoint(endpoint);
       const existingJob = await getJobFromQueue(queueName, pending);
       if (existingJob) {
-        const result = await waitForJobResult(existingJob);
-        await set(cacheKey, result);
-        await delPending(cacheKey);
-        return res.status(200).json(new ApiResponse(200, result, "Crop insights completed"));
+        try {
+          const result = await waitForJobResult(existingJob);
+          await set(cacheKey, result);
+          await delPending(cacheKey);
+          console.log(`[crop] Job ${existingJob.id} completed successfully for crop insights`);
+          return res.status(200).json(new ApiResponse(200, result, "Crop insights completed"));
+        } catch (err) {
+          console.error(`[crop] Job ${existingJob.id} failed for crop insights`);
+          await delPending(cacheKey);
+          throw err;
+        }
       }
     }
 
     const job = await addJobForEndpoint(endpoint, "POST", { features });
-    console.log(`[crop] enqueued job ${job.id} for ${cacheKey}`);
+    console.log(`[crop] Job ${job.id} queued for crop insights`);
     await setPending(cacheKey, String(job.id));
     try {
       const result = await waitForJobResult(job);
-      console.log(`[crop] job ${job.id} completed`);
       await set(cacheKey, result);
       await delPending(cacheKey);
+      console.log(`[crop] Job ${job.id} completed successfully for crop insights`);
       return res.status(200).json(new ApiResponse(200, result, "Crop insights completed"));
     } catch (err) {
-      console.error(`[crop] job ${job.id} error:`, err);
+      console.error(`[crop] Job ${job.id} failed for crop insights`);
       await delPending(cacheKey);
       throw err;
     }
@@ -63,6 +70,7 @@ const cropInsightsPolygon = asyncHandler(
     const URL = process.env.URL;
     const { soil_data } = req.body;
     if (!soil_data) {
+      console.error("[crop] Crop polygon soil data validation failed");
       throw new ApiError(400, "Features or Types are required!");
     }
 
@@ -70,31 +78,41 @@ const cropInsightsPolygon = asyncHandler(
     const cacheKey = makeCacheKey(endpoint, { soil_data });
 
     const cached = await get(cacheKey);
-    if (cached) return res.status(200).json(new ApiResponse(200, cached, "Crop polygon insights (cached)"));
+    if (cached) {
+      console.log("[crop] Crop polygon insights lookup returned from cache");
+      return res.status(200).json(new ApiResponse(200, cached, "Crop polygon insights (cached)"));
+    }
 
     const pending = await getPending(cacheKey);
     if (pending) {
       const queueName = queueNameFromEndpoint(endpoint);
       const existingJob = await getJobFromQueue(queueName, pending);
       if (existingJob) {
-        const result = await waitForJobResult(existingJob);
-        await set(cacheKey, result);
-        await delPending(cacheKey);
-        return res.status(200).json(new ApiResponse(200, result, "Crop polygon insights completed"));
+        try {
+          const result = await waitForJobResult(existingJob);
+          await set(cacheKey, result);
+          await delPending(cacheKey);
+          console.log(`[crop] Job ${existingJob.id} completed successfully for crop polygon insights`);
+          return res.status(200).json(new ApiResponse(200, result, "Crop polygon insights completed"));
+        } catch (err) {
+          console.error(`[crop] Job ${existingJob.id} failed for crop polygon insights`);
+          await delPending(cacheKey);
+          throw err;
+        }
       }
     }
 
     const job2 = await addJobForEndpoint(endpoint, "POST", { soil_data });
-    console.log(`[crop] enqueued job ${job2.id} for ${cacheKey}`);
+    console.log(`[crop] Job ${job2.id} queued for crop polygon insights`);
     await setPending(cacheKey, String(job2.id));
     try {
       const result = await waitForJobResult(job2);
-      console.log(`[crop] job ${job2.id} completed`);
       await set(cacheKey, result);
       await delPending(cacheKey);
+      console.log(`[crop] Job ${job2.id} completed successfully for crop polygon insights`);
       return res.status(200).json(new ApiResponse(200, result, "Crop polygon insights completed"));
     } catch (err) {
-      console.error(`[crop] job ${job2.id} error:`, err);
+      console.error(`[crop] Job ${job2.id} failed for crop polygon insights`);
       await delPending(cacheKey);
       throw err;
     }

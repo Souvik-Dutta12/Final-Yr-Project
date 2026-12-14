@@ -704,7 +704,7 @@ export default function MapSection({
           `<div style="min-width:200px"><b>📍 Loading…</b><br/><small>${lat.toFixed(5)}, ${lng.toFixed(5)}</small></div>`,
         )
         .openPopup();
-      // Soil type (Python: /soil/?lat&lon, TS: /api/v1/soil/point).
+      // Soil type is fetched through the TypeScript API.
       // No polygon fallback: it would only add more load when the backend is slow.
       const getSoilTypeAt = async () => {
         const r = await getSoilByPoint(lat, lng);

@@ -17,10 +17,12 @@ app.get('/api/health', (req, res)=>{
 import soilRoute from "./routes/soil-route.js";
 import farmlandRoute from "./routes/farmland-route.js";
 import cropRoute from "./routes/crop_recomendation-route.js";
+import weatherRoute from "./routes/weather-route.js";
 
 app.use("/api/v1/soil", soilRoute);
 app.use("/api/v1/farmland", farmlandRoute);
 app.use("/api/v1/crops-recomendations", cropRoute);
+app.use("/api/v1/weather", weatherRoute);
 
 app.use(errorMiddleware);
 

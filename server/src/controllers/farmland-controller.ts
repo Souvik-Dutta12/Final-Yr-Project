@@ -11,8 +11,8 @@ type ChangeDetectionRequest = Request<{}, {}, ChangeDetectionSchema>;
 
 const Analyse = asyncHandler(async (req: PolygonRequest, res: Response): Promise<Object> => {
   const { polygon } = req.body;
-  console.log(`[farmland] Analyse request received`);
   if (!polygon) {
+    console.error("[farmland] Farmland polygon validation failed");
     throw new ApiError(400, "Polygon is required!");
   }
 
@@ -21,7 +21,7 @@ const Analyse = asyncHandler(async (req: PolygonRequest, res: Response): Promise
 
   const cached = await get(cacheKey);
   if (cached) {
-    console.log(`[farmland] cache hit for ${cacheKey}`);
+    console.log("[farmland] Farmland analysis returned from cache");
     return res.status(200).json(new ApiResponse(200, cached, "Farmland analyse (cached)"));
   }
 
@@ -30,25 +30,31 @@ const Analyse = asyncHandler(async (req: PolygonRequest, res: Response): Promise
     const queueName = queueNameFromEndpoint(endpoint);
     const existingJob = await getJobFromQueue(queueName, pending);
     if (existingJob) {
-      console.log(`[farmland] pending job ${pending} found - waiting`);
-      const result = await waitForJobResult(existingJob);
-      await set(cacheKey, result);
-      await delPending(cacheKey);
-      return res.status(200).json(new ApiResponse(200, result, "Farmland analyse completed"));
+      try {
+        const result = await waitForJobResult(existingJob);
+        await set(cacheKey, result);
+        await delPending(cacheKey);
+        console.log(`[farmland] Job ${existingJob.id} completed successfully for farmland analysis`);
+        return res.status(200).json(new ApiResponse(200, result, "Farmland analyse completed"));
+      } catch (err) {
+        console.error(`[farmland] Job ${existingJob.id} failed for farmland analysis`);
+        await delPending(cacheKey);
+        throw err;
+      }
     }
   }
 
   const job = await addJobForEndpoint(endpoint, "POST", { polygon });
-  console.log(`[farmland] enqueued job ${job.id} for ${cacheKey}`);
+  console.log(`[farmland] Job ${job.id} queued for farmland analysis`);
   await setPending(cacheKey, String(job.id));
   try {
     const result = await waitForJobResult(job);
-    console.log(`[farmland] job ${job.id} completed`);
     await set(cacheKey, result);
     await delPending(cacheKey);
+    console.log(`[farmland] Job ${job.id} completed successfully for farmland analysis`);
     return res.status(200).json(new ApiResponse(200, result, "Farmland analyse completed"));
   } catch (err) {
-    console.error(`[farmland] job ${job.id} error:`, err);
+    console.error(`[farmland] Job ${job.id} failed for farmland analysis`);
     await delPending(cacheKey);
     throw err;
   }
@@ -62,6 +68,7 @@ const ChangeDetection = asyncHandler(async (req: ChangeDetectionRequest, res: Re
 
   const cached = await get(cacheKey);
   if (cached) {
+    console.log("[farmland] Farmland change detection returned from cache");
     return res.status(200).json(new ApiResponse(200, cached, "Change detection (cached)"));
   }
 
@@ -70,21 +77,31 @@ const ChangeDetection = asyncHandler(async (req: ChangeDetectionRequest, res: Re
     const queueName = queueNameFromEndpoint(endpoint);
     const existingJob = await getJobFromQueue(queueName, pending);
     if (existingJob) {
-      const result = await waitForJobResult(existingJob);
-      await set(cacheKey, result);
-      await delPending(cacheKey);
-      return res.status(200).json(new ApiResponse(200, result, "Change detection completed"));
+      try {
+        const result = await waitForJobResult(existingJob);
+        await set(cacheKey, result);
+        await delPending(cacheKey);
+        console.log(`[farmland] Job ${existingJob.id} completed successfully for farmland change detection`);
+        return res.status(200).json(new ApiResponse(200, result, "Change detection completed"));
+      } catch (err) {
+        console.error(`[farmland] Job ${existingJob.id} failed for farmland change detection`);
+        await delPending(cacheKey);
+        throw err;
+      }
     }
   }
 
   const job = await addJobForEndpoint(endpoint, "POST", payload);
+  console.log(`[farmland] Job ${job.id} queued for farmland change detection`);
   await setPending(cacheKey, String(job.id));
   try {
     const result = await waitForJobResult(job);
     await set(cacheKey, result);
     await delPending(cacheKey);
+    console.log(`[farmland] Job ${job.id} completed successfully for farmland change detection`);
     return res.status(200).json(new ApiResponse(200, result, "Change detection completed"));
   } catch (err) {
+    console.error(`[farmland] Job ${job.id} failed for farmland change detection`);
     await delPending(cacheKey);
     throw err;
   }
